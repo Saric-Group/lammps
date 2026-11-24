@@ -109,6 +109,7 @@ class FixBondReact : public Fix {
   bool *rxn_is_overlap_typed;
   double **type_overlapsq;
   bool *ignore_own_molecule; // @FelixWodaczek ignore all overlap checks with own molid to allow for self-overlap
+  bool *ignore_template;     // skip only the atoms of the matched pre-reaction template in the overlap check
   bool **overlapexcept; // exception list for overlap checking
   int *molecule_keyword;
   int maxnconstraints;

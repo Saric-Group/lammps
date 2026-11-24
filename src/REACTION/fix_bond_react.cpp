@@ -336,6 +336,7 @@ FixBondReact::FixBondReact(LAMMPS *lmp, int narg, char **arg) :
   memory->create(rxn_is_overlap_typed,nreacts, "bond/react:is_overlap_typed"); // @FelixWodaczek make per-particle overlap cutoffs
   memory->create(type_overlapsq,nreacts,atom->ntypes+1,"bond/react:type_overlapsq"); // @FelixWodaczek make per-particle overlap cutoffs
   memory->create(ignore_own_molecule,nreacts,"bond/react:ignore_own_molecule"); // @FelixWodaczek ignore all overlap checks with own molid to allow for self-overlap
+  memory->create(ignore_template,nreacts,"bond/react:ignore_template");
   memory->create(molecule_keyword,nreacts,"bond/react:molecule_keyword");
   memory->create(nconstraints,nreacts,"bond/react:nconstraints");
   memory->create(constraintstr,nreacts,MAXLINE,"bond/react:constraintstr");
@@ -409,6 +410,7 @@ FixBondReact::FixBondReact(LAMMPS *lmp, int narg, char **arg) :
     }
     rxn_is_overlap_typed[i] = false;
     ignore_own_molecule[i] = false; // @FelixWodaczek ignore all overlap checks with own molid to allow for self-overlap
+    ignore_template[i] = false;
   }
 
   char **files;
@@ -696,6 +698,11 @@ FixBondReact::FixBondReact(LAMMPS *lmp, int narg, char **arg) :
                 iarg += 2 + (2 * num_overlap_types);
               } else if (iarg!=narg && (strcmp(arg[iarg], "ignore_own_molecule") == 0)) {
                 ignore_own_molecule[rxn] = true; // ignore all overlap checks with own molid to allow for self-overlap
+                iarg += 1;
+              } else if (iarg!=narg && (strcmp(arg[iarg], "ignore_template") == 0)) {
+                // skip only the atoms matched by the pre-reaction template, so that a created atom is still
+                // checked against the rest of its own molecule (e.g. the earlier turn of a long filament)
+                ignore_template[rxn] = true;
                 iarg += 1;
               } else {
                 break;
@@ -1030,6 +1037,7 @@ FixBondReact::~FixBondReact()
   memory->destroy(rxn_is_overlap_typed);
   memory->destroy(type_overlapsq);
   memory->destroy(ignore_own_molecule);
+  memory->destroy(ignore_template);
   memory->destroy(chain_mode); // @FelixWodaczek/chain-index
   memory->destroy(mu_mode);
   memory->destroy(energy_temp);
@@ -4606,13 +4614,19 @@ int FixBondReact::insert_atoms_setup(tagint **my_update_mega_glove, int iupdate)
   // if less than near, abort
   if (overlapsq[rxnID] > 0) {
     int abortflag = 0;
+    // 'ignore_template': tags of the atoms matched by the pre-reaction template
+    std::vector<tagint> template_tags;
+    if (ignore_template[rxnID])
+      for (int k = 0; k < onemol->natoms; k++) template_tags.push_back(my_update_mega_glove[k+1][iupdate]);
     for (int m = 0; m < twomol->natoms; m++) {
       if (create_atoms[m][rxnID] == 1) {
         tagint molecule = created_molecule(m);
         for (int i = 0; i < nlocal; i++) {
           if (
             overlapexcept[rxnID][twomol->type[m]] || overlapexcept[rxnID][atom->type[i]] ||
-            (ignore_own_molecule[rxnID] && molecule != 0 && molecule == atom->molecule[i])
+            (ignore_own_molecule[rxnID] && molecule != 0 && molecule == atom->molecule[i]) ||
+            (ignore_template[rxnID] &&
+             std::find(template_tags.begin(), template_tags.end(), atom->tag[i]) != template_tags.end())
           ) continue;
           delx = coords[m][0] - x[i][0];
           dely = coords[m][1] - x[i][1];
