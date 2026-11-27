@@ -977,12 +977,15 @@ void FixBondReact::post_constructor()
       fix_lifetime = modify->add_fix(std::string(id_lifetime_fix) +
                                      " all property/atom i_creation_steps ghost yes");
       
-      // initialize per-atom creation_steps to step 0
-      int flag,cols;
-      int ct_index = atom->find_custom("creation_steps",flag,cols);
-      int *i_creation_steps = atom->ivector[ct_index];
-      for (int i = 0; i < atom->nlocal; i++)
-        i_creation_steps[i] = 0;
+      // initialize per-atom creation_steps to step 0, unless add_fix has just restored them from a restart file
+      // (restart_reset): overwriting them would reset the age of every atom at a restart
+      if (!fix_lifetime->restart_reset) {
+        int flag,cols;
+        int ct_index = atom->find_custom("creation_steps",flag,cols);
+        int *i_creation_steps = atom->ivector[ct_index];
+        for (int i = 0; i < atom->nlocal; i++)
+          i_creation_steps[i] = 0;
+      }
     }
     if (lifetime_flag == LIFETIME_HYDROLYSIS) {
       id_hydrolysis_fix = utils::strdup("bond_react_hydrolysis");
@@ -992,12 +995,14 @@ void FixBondReact::post_constructor()
         
         hydrolysis_random = new RanMars(lmp,hydrolysis_seed + comm->me);
 
-        // initialize per-atom hydrolysis_steps to step 0
-        int flag,cols;
-        int hydro_index = atom->find_custom("hydrolysis_rn",flag,cols);
-        double *d_hydrolysis_rn = atom->dvector[hydro_index];
-        for (int i = 0; i < atom->nlocal; i++)
-          d_hydrolysis_rn[i] = hydrolysis_random->uniform();
+        // initialize per-atom hydrolysis random numbers, unless restored from a restart file (restart_reset)
+        if (!fix_hydrolysis->restart_reset) {
+          int flag,cols;
+          int hydro_index = atom->find_custom("hydrolysis_rn",flag,cols);
+          double *d_hydrolysis_rn = atom->dvector[hydro_index];
+          for (int i = 0; i < atom->nlocal; i++)
+            d_hydrolysis_rn[i] = hydrolysis_random->uniform();
+        }
       }
     }
   }
