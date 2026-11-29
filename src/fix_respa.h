@@ -28,6 +28,7 @@ class FixRespa : public Fix {
   friend class Respa;
   friend class FixShake;
   friend class FixRattle;
+  friend class FixLaneAlign;    // reads f_level/t_level for its force snapshot
 
  public:
   FixRespa(class LAMMPS *, int, char **);
