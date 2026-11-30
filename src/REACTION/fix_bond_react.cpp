@@ -4377,7 +4377,8 @@ int FixBondReact::insert_atoms_setup(tagint **my_update_mega_glove, int iupdate)
   // inserting atoms based off fix_deposit->pre_exchange
   int flag;
   imageint *imageflags;
-  double **coords,lamda[3],rotmat[3][3];
+  double **coords,lamda[3];
+  double rotmat[3][3] = {{1.0,0.0,0.0},{0.0,1.0,0.0},{0.0,0.0,1.0}};
   double *newcoord;
   double t,delx,dely,delz,rsq;
   double nucrand_mod = modify_create_nucmod[rxnID];
@@ -4435,9 +4436,16 @@ int FixBondReact::insert_atoms_setup(tagint **my_update_mega_glove, int iupdate)
 
   int ifit = atom->map(my_update_mega_glove[ibonding[rxnID]+1][iupdate]); // use this local ID to find fitting proc
   Superpose3D<double, double **> superposer(n2superpose);
+  // @FelixWodaczek: 'fitted' records whether this rank ran the fit. The fitting rank was found as the sum of
+  // comm->me over ranks, which cannot tell "rank 0 fitted" from "no rank fitted"; in the second case rank 0 built
+  // the created atoms from an uninitialised rotation and translation (NaN coordinates, remapped onto the box
+  // corner; seen for fix nucleate-like 'nuc cylinder' creation in experiments/sepF, 2026-11-30)
   int fitroot = 0;
+  int fitted = 0;
+  int fitbad = 0;
   if (ifit >= 0 && ifit < atom->nlocal) {
     fitroot = comm->me;
+    fitted = 1;
 
     // get 'temperatere' averaged over site, used for created atoms' vels
     // note: row_offset for my_update_mega_glove is unity, not 'cuff'
@@ -4586,12 +4594,39 @@ int FixBondReact::insert_atoms_setup(tagint **my_update_mega_glove, int iupdate)
     for (int i = 0; i < 3; i++)
       for (int j = 0; j < 3; j++)
         rotmat[i][j] = superposer.R[i][j];
+    for (int i = 0; i < 3; i++) {
+      if (!std::isfinite(superposer.T[i])) fitbad = 1;
+      for (int j = 0; j < 3; j++)
+        if (!std::isfinite(rotmat[i][j])) fitbad = 1;
+    }
 
     memory->destroy(xfrozen);
     memory->destroy(oxfrozen);
     memory->destroy(xmobile);
   }
-  MPI_Allreduce(MPI_IN_PLACE,&fitroot,1,MPI_INT,MPI_SUM,world);
+  // the fitting rank: MAXLOC over (fitted, rank), so a missing fit is detected instead of defaulting to rank 0
+  struct { int flag; int rank; } fit_in = {fitted, comm->me}, fit_out;
+  MPI_Allreduce(&fit_in,&fit_out,1,MPI_2INT,MPI_MAXLOC,world);
+  MPI_Allreduce(MPI_IN_PLACE,&fitbad,1,MPI_INT,MPI_MAX,world);
+  if (fit_out.flag == 0 || fitbad) {
+    const tagint ibond_tag = my_update_mega_glove[ibonding[rxnID]+1][iupdate];
+    if (fit_out.flag == 0) {
+      if (ifit >= 0)
+        error->warning(FLERR,"Fix bond/react: reaction {} at step {}: no rank owns bonding atom {} "
+                       "(rank {} has it as local index {} of nlocal {}); created atoms skipped",
+                       rxn_name[rxnID],update->ntimestep,ibond_tag,comm->me,ifit,atom->nlocal);
+      else if (comm->me == 0)
+        error->warning(FLERR,"Fix bond/react: reaction {} at step {}: no rank owns bonding atom {}; "
+                       "created atoms skipped",rxn_name[rxnID],update->ntimestep,ibond_tag);
+    } else if (comm->me == fit_out.rank) {
+      error->warning(FLERR,"Fix bond/react: reaction {} at step {}: non-finite template fit for bonding "
+                     "atom {}; created atoms skipped",rxn_name[rxnID],update->ntimestep,ibond_tag);
+    }
+    memory->destroy(coords);
+    memory->destroy(imageflags);
+    return 0;
+  }
+  fitroot = fit_out.rank;
   MPI_Bcast(&t,1,MPI_DOUBLE,fitroot,world);
 
   // get coordinates and image flags
@@ -4602,12 +4637,24 @@ int FixBondReact::insert_atoms_setup(tagint **my_update_mega_glove, int iupdate)
       if (fitroot == comm->me) {
         MathExtra::matvec(rotmat,twomol->x[m],coords[m]);
         for (int i = 0; i < 3; i++) coords[m][i] += superposer.T[i];
+        // check before remap: remap moves a non-finite coordinate onto the box boundary
+        for (int i = 0; i < 3; i++)
+          if (!std::isfinite(coords[m][i])) fitbad = 1;
         imageflags[m] = atom->image[ifit];
-        domain->remap(coords[m],imageflags[m]);
+        if (!fitbad) domain->remap(coords[m],imageflags[m]);
       }
       MPI_Bcast(&imageflags[m],1,MPI_LMP_IMAGEINT,fitroot,world);
       MPI_Bcast(coords[m],3,MPI_DOUBLE,fitroot,world);
     }
+  }
+  MPI_Bcast(&fitbad,1,MPI_INT,fitroot,world);
+  if (fitbad) {
+    if (comm->me == fitroot)
+      error->warning(FLERR,"Fix bond/react: reaction {} at step {}: non-finite coordinates of created atoms; "
+                     "created atoms skipped",rxn_name[rxnID],update->ntimestep);
+    memory->destroy(coords);
+    memory->destroy(imageflags);
+    return 0;
   }
 
   // check distance between any existing atom and inserted atom
